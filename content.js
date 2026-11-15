@@ -9,10 +9,28 @@
   const IDLE_HIDE_MS = 2500;
   const IS_TOP = window === window.top;
 
-  const ICON_MAX =
-    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
-  const ICON_MIN =
-    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
+  const ICON_MAX = "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
+  const ICON_MIN = "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5";
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function makeIcon(d) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    const attrs = {
+      viewBox: "0 0 24 24",
+      width: "20",
+      height: "20",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    };
+    for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+    return svg;
+  }
 
   // 拡大中の状態。null なら通常表示。
   // { target, marked: [[el, attr]], styles: [HTMLStyleElement], childFrameId: number|null }
@@ -214,8 +232,8 @@
   host.style.cssText =
     "all: initial !important; position: fixed !important; z-index: 2147483647 !important; display: none !important; top: 0; left: 0;";
   const shadow = host.attachShadow({ mode: "closed" });
-  shadow.innerHTML = `
-    <style>
+  const style = document.createElement("style");
+  style.textContent = `
       button {
         all: initial;
         box-sizing: border-box;
@@ -233,10 +251,10 @@
         transition: background 0.12s;
       }
       button:hover { background: rgba(0, 110, 230, 0.95); }
-      button:focus-visible { outline: 2px solid #fff; }
-    </style>
-    <button type="button"></button>`;
-  const button = shadow.querySelector("button");
+      button:focus-visible { outline: 2px solid #fff; }`;
+  const button = document.createElement("button");
+  button.type = "button";
+  shadow.append(style, button);
 
   let overButton = false;
   let idleTimer = 0;
@@ -255,7 +273,7 @@
     host.style.setProperty("display", "block", "important");
 
     const isMax = Boolean(maximized);
-    button.innerHTML = isMax ? ICON_MIN : ICON_MAX;
+    button.replaceChildren(makeIcon(isMax ? ICON_MIN : ICON_MAX));
     const label = isMax ? "元のサイズに戻す (Esc)" : "ページ内で最大化";
     button.title = label;
     button.setAttribute("aria-label", label);

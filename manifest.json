@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Page Max Video",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "動画プレイヤーにマウスを載せるとボタンを表示し、ページ内いっぱいに拡大／元のサイズに戻せます。",
   "browser_specific_settings": {
     "gecko": {

@@ -1,6 +1,6 @@
 # Page Max Video
 
-Web ページ内の動画プレイヤーを、ボタン 1 つでタブの表示領域いっぱいに拡大する Firefox 拡張です。
+Web ページ内の動画プレイヤーを、ボタン 1 つでタブの表示領域いっぱいに拡大するブラウザ拡張です。Firefox、Chrome、Edge に対応します。
 
 OS のフルスクリーンとは違い、ブラウザのタブやウィンドウはそのまま残ります。動画を大きく見ながら、別のタブやウィンドウを並べて使いたいときに向いています。
 
@@ -24,17 +24,33 @@ OS のフルスクリーンとは違い、ブラウザのタブやウィンド�
 
 ## インストール
 
-### 開発版を一時的に読み込む
+まず拡張を組み立てます。Python 3 だけで動きます。
 
-1. このリポジトリを clone します。
-2. Firefox で `about:debugging#/runtime/this-firefox` を開きます。
-3. 「一時的なアドオンを読み込む」を押し、`manifest.json` を選びます。
+```sh
+git clone <このリポジトリ>
+cd page-max-video
+python3 build.py
+```
+
+`build/firefox/` と `build/chrome/` ができます。
+
+### Firefox
+
+1. `about:debugging#/runtime/this-firefox` を開きます。
+2. 「一時的なアドオンを読み込む」を押し、`build/firefox/manifest.json` を選びます。
 
 一時的なアドオンは Firefox を再起動すると消えます。
 
+### Chrome / Edge
+
+1. `chrome://extensions`（Edge は `edge://extensions`）を開きます。
+2. 「デベロッパー モード」を有効にします。
+3. 「パッケージ化されていない拡張機能を読み込む」を押し、`build/chrome/` フォルダを選びます。
+
 ### 対応環境
 
-Firefox 109 以降。
+- Firefox 109 以降
+- Chrome 111 以降、Edge 111 以降
 
 ## 制限事項
 
@@ -42,23 +58,28 @@ Firefox 109 以降。
 - 幅 160px・高さ 90px より小さい動画にはボタンを出しません。サムネイルのプレビュー動画などに反応しないためです。
 - OS のフルスクリーン表示中はボタンを出しません。
 - プレイヤー本体は「動画とほぼ同じ大きさの親要素」として推定しています。推定が外れるサイトでは、コントロールが隠れたりレイアウトが崩れたりすることがあります。
-- `about:` ページや addons.mozilla.org など、Firefox が拡張の動作を禁止しているページでは動きません。
+- `about:` や `chrome://` のページ、各ブラウザの拡張ストアなど、ブラウザが拡張の動作を禁止しているページでは動きません。
 
 ## プライバシー
 
 この拡張はデータを収集しません。外部への通信も行いません。すべての処理はブラウザ内で完結します。
 
-全サイトで動画を検出するため、「すべてのウェブサイトの保存されたデータへのアクセス」権限を要求します。この権限は、ページ内の動画を見つけて表示スタイルを切り替えるためだけに使います。
+全サイトで動画を検出するため、すべてのウェブサイトへのアクセス権限を要求します。この権限は、ページ内の動画を見つけて表示スタイルを切り替えるためだけに使います。
 
 ## しくみ
 
-| ファイル | 役割 |
+コードは全ブラウザ共通で、`manifest.json` だけをブラウザ別に用意しています。
+
+| パス | 役割 |
 | --- | --- |
-| `manifest.json` | 拡張の定義（Manifest V2）。 |
-| `content.js` | 全フレームで動く content script。動画の検出、ボタンの表示、拡大と復元を行います。 |
-| `content.css` | 拡大時に適用するスタイル。 |
-| `background.js` | iframe と親ページの間のメッセージを中継します。 |
-| `icon.svg` | アイコン。 |
+| `src/content.js` | 全フレームで動く content script。動画の検出、ボタンの表示、拡大と復元を行います。 |
+| `src/content.css` | 拡大時に適用するスタイル。 |
+| `src/background.js` | iframe と親ページの間のメッセージを中継します。 |
+| `src/icon.svg`、`src/icons/` | アイコン。Chrome は SVG を使えないので PNG も置いています。 |
+| `manifests/firefox.json` | Firefox 用の定義（Manifest V2）。 |
+| `manifests/chrome.json` | Chrome / Edge 用の定義（Manifest V3）。 |
+| `build.py` | 上記を組み合わせて `build/` と提出用 zip を作ります。 |
+| `tools/make_icons.py` | PNG アイコンを生成します。 |
 
 拡大は次の手順で行います。
 
@@ -70,17 +91,22 @@ Firefox 109 以降。
 
 スタイルは `data-pmv` 属性の付け外しで切り替えます。復元時は属性を外すだけなので、ページ本来のスタイルには手を加えません。
 
+### iframe の扱い
+
+iframe の中の動画を拡大するときは、親ページ側でその iframe 自体も拡大する必要があります。親が「どの iframe からの依頼か」を知る手段は `postMessage` しかありませんが、`postMessage` はページ上のスクリプトも送れます。そこで、使い捨ての乱数を `postMessage` と拡張専用の経路（background 経由）の両方で送り、両方が揃ったときだけ親が動くようにしています。ページ側のスクリプトが勝手に iframe を拡大させることはできません。
+
 ## 開発
 
-ビルド工程はありません。ファイルを編集したら、`about:debugging` で「再読み込み」を押すと反映されます。
+`src/` か `manifests/` を編集したら `python3 build.py` を実行し、ブラウザの拡張管理画面で再読み込みします。
 
-[web-ext](https://github.com/mozilla/web-ext) を使うと、検証や配布用パッケージの作成ができます。
+バージョンは `build.py` の `VERSION` で管理します。両ブラウザの `manifest.json` に同じ値が入ります。
 
-```sh
-npx web-ext lint    # manifest とコードの検証
-npx web-ext run     # 拡張を読み込んだ Firefox を起動
-npx web-ext build   # web-ext-artifacts/ に配布用 zip を作成
-```
+提出用の zip は `web-ext-artifacts/` にできます。
+
+- `page-max-video-firefox-<version>.zip` は addons.mozilla.org 用です。
+- `page-max-video-chrome-<version>.zip` は Chrome ウェブストアと Edge アドオンの両方に使えます。
+
+`src/icon.svg` を変えたときは、`tools/make_icons.py` の図形定義も合わせて変え、`python3 tools/make_icons.py` で PNG を作り直します。
 
 ## 不具合の報告
 

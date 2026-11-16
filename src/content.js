@@ -4,9 +4,12 @@
   if (window.__pmvLoaded) return;
   window.__pmvLoaded = true;
 
+  const api = globalThis.browser ?? globalThis.chrome;
+
   const MIN_W = 160;
   const MIN_H = 90;
   const IDLE_HIDE_MS = 2500;
+  const PAIR_TTL_MS = 5000;
   const IS_TOP = window === window.top;
 
   const ICON_MAX = "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
@@ -36,11 +39,22 @@
   // { target, marked: [[el, attr]], styles: [HTMLStyleElement], childFrameId: number|null }
   let maximized = null;
   let hoveredVideo = null;
-  let cssText = null;
+  let cssTextPromise = null;
 
   // ---------- DOM ヘルパー ----------
 
-  const shadowOf = (el) => el.openOrClosedShadowRoot || el.shadowRoot || null;
+  // 閉じた shadow root も辿る。Firefox は要素のプロパティ、Chrome は chrome.dom で取得する。
+  function shadowOf(el) {
+    if (el.openOrClosedShadowRoot) return el.openOrClosedShadowRoot;
+    if (api.dom && api.dom.openOrClosedShadowRoot && el instanceof HTMLElement) {
+      try {
+        return api.dom.openOrClosedShadowRoot(el);
+      } catch {
+        return el.shadowRoot || null;
+      }
+    }
+    return el.shadowRoot || null;
+  }
 
   const parentOf = (node) => {
     const p = node.parentNode;
@@ -54,11 +68,11 @@
   const contains = (r, x, y) =>
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 
-  function collectVideos(root, out) {
-    for (const v of root.querySelectorAll("video")) out.push(v);
+  function collectDeep(root, selector, out) {
+    for (const el of root.querySelectorAll(selector)) out.push(el);
     for (const el of root.querySelectorAll("*")) {
       const sr = shadowOf(el);
-      if (sr) collectVideos(sr, out);
+      if (sr) collectDeep(sr, selector, out);
     }
     return out;
   }
@@ -80,7 +94,7 @@
     let v = deepVideoFromPoint(document, x, y);
     if (!v) {
       // pointer-events: none の動画など、ヒットテストに出てこないものを矩形で探す
-      v = collectVideos(document, []).find((c) =>
+      v = collectDeep(document, "video", []).find((c) =>
         contains(c.getBoundingClientRect(), x, y)
       );
     }
@@ -108,20 +122,32 @@
 
   // ---------- 拡大 / 復元 ----------
 
-  async function ensureShadowStyle(root, styles) {
-    if (!(root instanceof ShadowRoot)) return;
-    if (cssText === null) {
-      try {
-        const res = await fetch(browser.runtime.getURL("content.css"));
-        cssText = await res.text();
-      } catch {
-        cssText = "";
-      }
+  function loadCssText() {
+    if (!cssTextPromise) {
+      cssTextPromise = api.runtime
+        .sendMessage({ kind: "pmv-css" })
+        .then((text) => (typeof text === "string" ? text : ""))
+        .catch(() => "");
     }
-    const style = document.createElement("style");
-    style.textContent = cssText;
-    root.appendChild(style);
-    styles.push(style);
+    return cssTextPromise;
+  }
+
+  // content script の CSS は shadow root の中には効かないので、同じ内容を注入する
+  async function injectShadowStyles(state) {
+    const roots = new Set();
+    for (const [el] of state.marked) {
+      const root = el.getRootNode();
+      if (root instanceof ShadowRoot) roots.add(root);
+    }
+    if (roots.size === 0) return;
+    const text = await loadCssText();
+    if (maximized !== state) return;
+    for (const root of roots) {
+      const style = document.createElement("style");
+      style.textContent = text;
+      root.appendChild(style);
+      state.styles.push(style);
+    }
   }
 
   function mark(el, value, marked) {
@@ -133,7 +159,6 @@
     if (maximized) restore({ up: false, down: true });
 
     const marked = [];
-    const styles = [];
 
     if (video && video !== target) {
       mark(video, "video", marked);
@@ -149,10 +174,9 @@
     document.documentElement.setAttribute("data-pmv-root", "");
     marked.push([document.documentElement, "data-pmv-root"]);
 
-    for (const [el] of marked) ensureShadowStyle(el.getRootNode(), styles);
-
-    maximized = { target, marked, styles, childFrameId: childFrameId ?? null };
-    notifyParent("maximize");
+    maximized = { target, marked, styles: [], childFrameId: childFrameId ?? null };
+    injectShadowStyles(maximized);
+    notifyParentMaximized();
     afterLayoutChange();
   }
 
@@ -162,8 +186,10 @@
     maximized = null;
     for (const [el, attr] of marked) el.removeAttribute(attr);
     for (const s of styles) s.remove();
-    if (down && childFrameId !== null) relay(childFrameId, "restore");
-    if (up) notifyParent("restore");
+    if (down && childFrameId !== null) {
+      send({ kind: "pmv-direct", toFrameId: childFrameId, action: "restore" });
+    }
+    if (up && !IS_TOP) send({ kind: "pmv-broadcast", action: "child-restored" });
     afterLayoutChange();
   }
 
@@ -174,55 +200,76 @@
   }
 
   // ---------- フレーム間連携 ----------
+  //
+  // 子フレームで動画を拡大したら、親ページ側でその iframe 自体も拡大する必要がある。
+  // 親が「どの iframe か」を知るには postMessage の event.source を使うしかないが、
+  // postMessage はページのスクリプトからも送れてしまう。そこで使い捨ての nonce を
+  // postMessage と background 経由（拡張だけが使える経路）の両方で送り、
+  // 両方が揃ったときだけ親が動く。
 
-  function relay(toFrameId, action) {
-    browser.runtime
-      .sendMessage({ kind: "pmv-relay", toFrameId, action })
-      .catch(() => {});
-  }
-
-  function notifyParent(action) {
-    if (IS_TOP) return;
-    let parentId;
+  function send(msg) {
     try {
-      parentId = browser.runtime.getFrameId(window.parent);
+      const p = api.runtime.sendMessage(msg);
+      if (p && p.catch) p.catch(() => {});
     } catch {
-      return;
+      // 拡張の再読み込み直後など、接続が切れている場合は何もしない
     }
-    if (parentId >= 0) relay(parentId, action);
   }
 
-  function findFrameElement(frameId) {
-    const frames = [];
-    const walk = (root) => {
-      for (const f of root.querySelectorAll("iframe, frame, embed, object"))
-        frames.push(f);
-      for (const el of root.querySelectorAll("*")) {
-        const sr = shadowOf(el);
-        if (sr) walk(sr);
-      }
-    };
-    walk(document);
-    return frames.find((f) => {
+  function newNonce() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function notifyParentMaximized() {
+    if (IS_TOP) return;
+    const nonce = newNonce();
+    send({ kind: "pmv-broadcast", action: "child-maximized", nonce });
+    window.parent.postMessage({ __pmvNonce: nonce }, "*");
+  }
+
+  // nonce -> { frameId?, source? }
+  const pendingPairs = new Map();
+
+  function pair(nonce, part) {
+    let entry = pendingPairs.get(nonce);
+    if (!entry) {
+      if (pendingPairs.size >= 32) return;
+      entry = {};
+      pendingPairs.set(nonce, entry);
+      setTimeout(() => pendingPairs.delete(nonce), PAIR_TTL_MS);
+    }
+    Object.assign(entry, part);
+    if (entry.frameId === undefined || !entry.source) return;
+
+    pendingPairs.delete(nonce);
+    const frameEl = collectDeep(document, "iframe, frame", []).find((f) => {
       try {
-        return browser.runtime.getFrameId(f) === frameId;
+        return f.contentWindow === entry.source;
       } catch {
         return false;
       }
     });
+    if (frameEl) maximize(frameEl, null, entry.frameId);
   }
 
-  browser.runtime.onMessage.addListener((msg) => {
-    if (!msg || msg.kind !== "pmv") return;
-    const fromChild = (id) => maximized && maximized.childFrameId === id;
+  window.addEventListener("message", (e) => {
+    const nonce = e.data && e.data.__pmvNonce;
+    if (typeof nonce !== "string" || !e.source || e.source === window) return;
+    pair(nonce, { source: e.source });
+  });
 
-    if (msg.action === "maximize") {
-      // 子フレーム内で動画が拡大された → その iframe 自体をこのページ内で拡大する
-      const frameEl = findFrameElement(msg.fromFrameId);
-      if (frameEl) maximize(frameEl, null, msg.fromFrameId);
+  api.runtime.onMessage.addListener((msg) => {
+    if (!msg || msg.kind !== "pmv") return;
+
+    if (msg.action === "child-maximized") {
+      if (typeof msg.nonce === "string") pair(msg.nonce, { frameId: msg.fromFrameId });
+    } else if (msg.action === "child-restored") {
+      if (maximized && maximized.childFrameId === msg.fromFrameId) {
+        restore({ up: true, down: false });
+      }
     } else if (msg.action === "restore") {
-      if (fromChild(msg.fromFrameId)) restore({ up: true, down: false });
-      else if (maximized) restore({ up: false, down: true });
+      restore({ up: false, down: true });
     }
   });
 
